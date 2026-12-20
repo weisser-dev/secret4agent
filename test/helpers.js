@@ -11,7 +11,7 @@ export async function startRelay(opts = {}) {
 // What the approval page does: take id and token from the exact link, fetch metadata, seal in "the browser", post.
 export function parseApproveUrl(approveUrl) {
   const u = new URL(approveUrl);
-  return { id: u.pathname.split('/').pop(), token: u.hash.slice(1) };
+  return { id: u.pathname.split('/').pop(), token: u.searchParams.get('t') || u.hash.slice(1) };
 }
 
 export async function browserApprove(url, approveUrl, value, { seal }) {

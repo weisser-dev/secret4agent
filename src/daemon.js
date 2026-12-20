@@ -5,7 +5,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { generateRecipientKeys, importPrivateJwk, open, fingerprint } from '../web/seal.js';
+import { generateRecipientKeys, importPrivateJwk, open, fingerprint, newFragmentKey, sealForLink, toB64u } from '../web/seal.js';
+import { randomInt, randomBytes } from 'node:crypto';
 import { writeEnvVar } from './envfile.js';
 import { NAME_RE } from './relay.js';
 
@@ -253,4 +254,97 @@ export async function peekStatus(state) {
   if (s.status === 404) return 'gone';
   if (s.status !== 200) return 'unknown';
   return s.data.status;
+}
+
+// ---- deliveries: agent -> human ----------------------------------------------------------------
+// The daemon creates or reads the value locally, seals it with a random key that only goes into the
+// link's fragment, and uploads the ciphertext. The value is in daemon memory for that moment only;
+// it never goes to the agent (the tool result has the link and metadata only).
+
+const PASSWORD_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_.+=@%';
+
+export function generatePassword(length = 32) {
+  if (!Number.isInteger(length) || length < 16 || length > 256) throw new DaemonError('length must be 16..256');
+  let out = '';
+  for (let i = 0; i < length; i++) out += PASSWORD_ALPHABET[randomInt(PASSWORD_ALPHABET.length)];
+  return out;
+}
+
+/** Reads KEY from a local .env file (source "env:/path/file.env#KEY"); the file must be in the allowed dirs. */
+export async function readEnvRef(ref, allowed) {
+  const m = /^env:(\/[^#]+)#([A-Za-z_][A-Za-z0-9_]{0,127})$/.exec(ref || '');
+  if (!m) throw new DaemonError('source must be "generate" or "env:/absolute/path.env#KEY"');
+  const file = await checkDestination(m[1], allowed);
+  let text;
+  try {
+    text = await fs.readFile(file, 'utf8');
+  } catch {
+    throw new DaemonError(`cannot read ${file}`);
+  }
+  const re = new RegExp(`^\\s*(?:export\\s+)?${m[2]}\\s*=(.*)$`);
+  for (const line of text.split('\n')) {
+    const hit = re.exec(line);
+    if (!hit) continue;
+    let v = hit[1].trim();
+    if ((v.startsWith("'") && v.endsWith("'")) || (v.startsWith('"') && v.endsWith('"'))) v = v.slice(1, -1);
+    if (!v) break;
+    return v;
+  }
+  throw new DaemonError(`${m[2]} not found or empty in ${file}`);
+}
+
+function deliveriesDir(stateDir) {
+  return path.join(stateDir, 'deliveries');
+}
+
+export async function deliverSecret({ relay, createToken, name, purpose, source = 'generate', length, destination, ttlSeconds, requester, stateDir = defaultStateDir(), allowed }) {
+  if (!relay) throw new DaemonError('relay URL missing (S4A_RELAY)');
+  if (!NAME_RE.test(name || '')) throw new DaemonError('invalid secret name (letters, digits, underscore)');
+  if (!purpose) throw new DaemonError('purpose missing');
+  let value;
+  let wroteTo = null;
+  if (source === 'generate') {
+    value = generatePassword(length ?? 32);
+    if (destination) {
+      const destPath = await checkDestination(destination, allowed);
+      await writeEnvVar(destPath, name, value);
+      wroteTo = destPath;
+    }
+  } else {
+    if (destination) throw new DaemonError('destination is only supported with source "generate"');
+    value = await readEnvRef(source, allowed);
+  }
+  const key = newFragmentKey();
+  const n = toB64u(randomBytes(16));
+  const sealed = { ...(await sealForLink(value, key, { id: n, name })), n };
+  value = null;
+  const { status, data } = await api(relay, 'POST', 'api/daemon/deliveries', {
+    token: createToken,
+    body: { name, purpose, requester: requester || 'agent', sealed, ttlSeconds },
+  });
+  if (status !== 201) throw new DaemonError(`relay refused the delivery: ${status} ${data.error || ''}`.trim());
+  const state = { v: 1, kind: 'delivery', id: data.id, relay, name, purpose, destination: 'human', redeemToken: data.statusToken, expiresAt: data.expiresAt, wroteTo };
+  const dir = deliveriesDir(stateDir);
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  await fs.writeFile(path.join(dir, `${data.id}.json`), JSON.stringify(state), { mode: 0o600 });
+  return { id: data.id, name, viewUrl: `${data.viewUrl}#${key}`, expiresAt: data.expiresAt, source: source === 'generate' ? 'generate' : 'env-ref', wroteTo };
+}
+
+/** Status of deliveries (pending, viewed, expired, revoked); final ones become receipts. */
+export async function deliveryStatuses(stateDir = defaultStateDir(), ids = []) {
+  const dir = deliveriesDir(stateDir);
+  const files = (await fs.readdir(dir).catch(() => [])).filter((f) => f.endsWith('.json'));
+  const rows = [];
+  for (const f of files) {
+    const st = JSON.parse(await fs.readFile(path.join(dir, f), 'utf8'));
+    if (ids.length && !ids.includes(st.id)) continue;
+    const status = await peekStatus(st);
+    const row = { id: st.id, name: st.name, destination: 'human', status, expiresAt: st.expiresAt };
+    if (!['pending', 'unknown'].includes(status)) {
+      await writeReceipt(stateDir, { ...row, status: status === 'gone' ? 'expired' : status });
+      await fs.rm(path.join(dir, f), { force: true });
+    }
+    rows.push(row);
+  }
+  return rows;
 }

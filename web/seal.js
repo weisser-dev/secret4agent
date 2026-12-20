@@ -129,3 +129,48 @@ export async function open(sealed, privateKey, meta) {
   padded.fill(0);
   return value;
 }
+
+// ---- deliveries (agent -> human): symmetric key that only exists in the link fragment ----
+
+export const DELIVERY_SCHEME = 'secret4agent-v1-delivery';
+
+function deliveryData({ id, name }) {
+  return encoder.encode(JSON.stringify([DELIVERY_SCHEME, id, name]));
+}
+
+/** Random 256-bit key, base64url, for the link fragment. */
+export function newFragmentKey() {
+  return toB64u(globalThis.crypto.getRandomValues(new Uint8Array(32)));
+}
+
+async function importFragmentKey(keyB64u, usage) {
+  const raw = fromB64u(keyB64u);
+  if (raw.length !== 32) throw new Error('invalid key');
+  return subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, [usage]);
+}
+
+/** Daemon side: encrypt a value for a delivery. `meta.id` is a client-chosen nonce id bound into the AAD. */
+export async function sealForLink(value, keyB64u, meta) {
+  if (typeof value !== 'string' || value.length === 0) throw new Error('empty value');
+  const valueBytes = encoder.encode(value);
+  if (valueBytes.length > MAX_VALUE_BYTES) throw new Error('value too long');
+  const plaintext = pad(valueBytes);
+  valueBytes.fill(0);
+  const key = await importFragmentKey(keyB64u, 'encrypt');
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const ct = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: deliveryData(meta) }, key, plaintext);
+  plaintext.fill(0);
+  return { v: 1, iv: toB64u(iv), ct: toB64u(ct) };
+}
+
+/** Browser side: decrypt with the key from the fragment. */
+export async function openFromLink(sealed, keyB64u, meta) {
+  if (!sealed || sealed.v !== 1) throw new Error('unsupported sealed format');
+  const key = await importFragmentKey(keyB64u, 'decrypt');
+  const padded = new Uint8Array(
+    await subtle.decrypt({ name: 'AES-GCM', iv: fromB64u(sealed.iv), additionalData: deliveryData(meta) }, key, fromB64u(sealed.ct)),
+  );
+  const value = decoder.decode(unpad(padded));
+  padded.fill(0);
+  return value;
+}
