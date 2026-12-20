@@ -12,6 +12,7 @@ import { VERSION } from './version.js';
 const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const STATIC_FILES = {
   'approve.js': 'text/javascript; charset=utf-8',
+  'dashboard.js': 'text/javascript; charset=utf-8',
   'seal.js': 'text/javascript; charset=utf-8',
   'i18n.js': 'text/javascript; charset=utf-8',
   'style.css': 'text/css; charset=utf-8',
@@ -112,6 +113,14 @@ export function createRelay(opts = {}) {
     return m ? m[1] : '';
   }
 
+  // The approval token travels in the link's fragment (never in server or proxy logs) and is sent by the page
+  // as a header. Without it nobody can read the request's public key or submit a value, so a dashboard or a
+  // guessed id is not enough to approve.
+  function requireApprovalToken(req, r) {
+    const presented = hashToken(req.headers['x-approval-token'] || '');
+    if (!timingSafeEqual(presented, r.approvalTokenHash)) throw new HttpError(403, 'forbidden');
+  }
+
   function requireRedeemToken(req, r) {
     const presented = hashToken(bearer(req));
     if (!timingSafeEqual(presented, r.redeemTokenHash)) throw new HttpError(403, 'forbidden');
@@ -184,6 +193,7 @@ export function createRelay(opts = {}) {
 
     const id = newId();
     const redeemToken = randomBytes(32).toString('base64url');
+    const approvalToken = randomBytes(24).toString('base64url');
     const t = now();
     const r = {
       id,
@@ -193,6 +203,7 @@ export function createRelay(opts = {}) {
       requester: requester.trim(),
       publicKey,
       redeemTokenHash: hashToken(redeemToken),
+      approvalTokenHash: hashToken(approvalToken),
       status: 'pending',
       createdAt: t,
       expiresAt: t + ttl * 1000,
@@ -201,7 +212,7 @@ export function createRelay(opts = {}) {
     };
     requests.set(id, r);
     audit('created', r, { requester: r.requester, ttl });
-    return [201, { id, redeemToken, approveUrl: `${publicUrl}/r/${id}`, expiresAt: new Date(r.expiresAt).toISOString() }];
+    return [201, { id, redeemToken, approveUrl: `${publicUrl}/r/${id}#${approvalToken}`, expiresAt: new Date(r.expiresAt).toISOString() }];
   }
 
   function daemonStatus(req, id) {
@@ -223,6 +234,7 @@ export function createRelay(opts = {}) {
   async function approve(req, id) {
     requireSameOriginJson(req);
     const r = get(id);
+    requireApprovalToken(req, r);
     const body = await readJson(req);
     if (r.status !== 'pending') throw new HttpError(409, r.status);
     const s = body.sealed;
@@ -238,9 +250,37 @@ export function createRelay(opts = {}) {
   async function decline(req, id) {
     requireSameOriginJson(req);
     const r = get(id);
+    requireApprovalToken(req, r);
     if (r.status !== 'pending') throw new HttpError(409, r.status);
     finish(r, 'declined');
     audit('declined', r);
+    return [200, { id, status: r.status }];
+  }
+
+  // Dashboard: metadata of requests only. No public key, no tokens, no links, no ciphertext or its size.
+  function dashboardList() {
+    sweep();
+    const rows = [...requests.values()]
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((r) => ({
+        id: r.id,
+        name: r.name,
+        purpose: r.purpose,
+        destination: r.destination,
+        requester: r.requester,
+        status: r.status,
+        createdAt: new Date(r.createdAt).toISOString(),
+        expiresAt: new Date(r.expiresAt).toISOString(),
+      }));
+    return { requests: rows };
+  }
+
+  async function revoke(req, id) {
+    requireSameOriginJson(req);
+    const r = get(id);
+    if (r.status !== 'pending' && r.status !== 'approved') throw new HttpError(409, r.status);
+    finish(r, 'revoked');
+    audit('revoked', r);
     return [200, { id, status: r.status }];
   }
 
@@ -267,7 +307,15 @@ export function createRelay(opts = {}) {
     if ((match = /^\/api\/daemon\/requests\/([^/]+)$/.exec(p)) && m === 'GET') return daemonStatus(req, match[1]);
     if ((match = /^\/api\/daemon\/requests\/([^/]+)\/redeem$/.exec(p)) && m === 'POST') return redeem(req, match[1]);
 
-    if ((match = /^\/api\/approval\/([^/]+)$/.exec(p)) && m === 'GET') return [200, publicView(get(match[1]))];
+    if ((match = /^\/api\/approval\/([^/]+)$/.exec(p)) && m === 'GET') {
+      const r = get(match[1]);
+      requireApprovalToken(req, r);
+      return [200, publicView(r)];
+    }
+
+    if (m === 'GET' && p === '/dashboard') return serveFile(res, 'dashboard.html', 'text/html; charset=utf-8');
+    if (m === 'GET' && p === '/api/dashboard/requests') return [200, dashboardList()];
+    if ((match = /^\/api\/dashboard\/requests\/([^/]+)\/revoke$/.exec(p)) && m === 'POST') return revoke(req, match[1]);
     if ((match = /^\/api\/approval\/([^/]+)$/.exec(p)) && m === 'POST') return approve(req, match[1]);
     if ((match = /^\/api\/approval\/([^/]+)\/decline$/.exec(p)) && m === 'POST') return decline(req, match[1]);
 
