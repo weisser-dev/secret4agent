@@ -20,7 +20,7 @@ test('create requires the create token when configured', async () => {
     assert.equal((await create(relay.url, {}, { Authorization: 'Bearer nope' })).res.status, 401);
     const ok = await create(relay.url, {}, { Authorization: 'Bearer ct' });
     assert.equal(ok.res.status, 201);
-    assert.match(ok.data.approveUrl, /\/r\/[A-Za-z0-9_-]{22}#[A-Za-z0-9_-]{32}$/);
+    assert.match(ok.data.approveUrl, /\/r\/[A-Za-z0-9_-]{22}\?t=[A-Za-z0-9_-]{32}$/);
   } finally {
     await relay.close();
   }

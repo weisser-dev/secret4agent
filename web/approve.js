@@ -3,8 +3,9 @@ import { t, applyStrings } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
 const id = location.pathname.split('/').pop();
-// The approval token is in the fragment, so it never reaches server or proxy logs.
-const token = location.hash.slice(1);
+// Approval token: ?t= (survives a login redirect) or, for older links, the fragment. Removed from the address bar.
+const token = new URLSearchParams(location.search).get('t') || location.hash.slice(1);
+if (token) history.replaceState(null, '', location.pathname);
 const authHeaders = { Accept: 'application/json', 'X-Approval-Token': token };
 
 function showState(text, isError = false) {
@@ -77,8 +78,9 @@ async function load() {
       });
       if (!r.ok) throw new Error(String(r.status));
       finish(t('sent'));
-    } catch {
-      showError(t('failed'));
+    } catch (err) {
+      // Error name/status only, never the value.
+      showError(t('failedDetail', { e: (err && (err.name !== 'Error' ? err.name : err.message)) || 'error' }));
       send.disabled = decline.disabled = false;
     }
   });

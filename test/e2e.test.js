@@ -76,7 +76,7 @@ test('request --wait, approve in browser, delivered once into .env (0600, atomic
     assert.equal(receipt.status, 'delivered');
 
     // burned on the relay: a second redeem attempt is impossible
-    const again = await fetch(`${relay.url}/api/approval/${id}`, { headers: { 'X-Approval-Token': new URL(url).hash.slice(1) } });
+    const again = await fetch(`${relay.url}/api/approval/${id}`, { headers: { 'X-Approval-Token': new URL(url).searchParams.get('t') } });
     assert.equal((await again.json()).status, 'redeemed');
     assert.ok(!JSON.stringify(relay.logs).includes(DUMMY));
   } finally {
@@ -136,7 +136,7 @@ test('decline: daemon reports declined, writes nothing', async () => {
     const u = new URL(url);
     const res = await fetch(`${relay.url}/api/approval/${u.pathname.split('/').pop()}/decline`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Approval-Token': u.hash.slice(1) },
+      headers: { 'Content-Type': 'application/json', 'X-Approval-Token': u.searchParams.get('t') },
       body: '{}',
     });
     assert.equal(res.status, 200);
