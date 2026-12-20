@@ -11,8 +11,10 @@ writes it to its destination — an `.env` file, a vault, or a service config.
 The secret value never enters the LLM context, the chat history, or any log.
 The agent only ever learns the secret's name and that it was delivered.
 
-> Status: MVP (0.2.0). Relay, approval page, dashboard, CLI daemon and MCP
-> server work end to end. Node.js >= 20, no npm dependencies.
+> Status: MVP (0.3.0). Both directions work end to end: human to agent
+> (`request_secret`) and agent to human (`deliver_secret`), with relay,
+> approval/view pages, dashboard, CLI daemon and MCP server.
+> Node.js >= 20, no npm dependencies.
 
 ## Why
 
@@ -63,7 +65,8 @@ secret4agent removes the value from the conversation entirely.
 | relay | `src/relay.js`, `secret4agent relay` | In-memory store for request metadata and ciphertext; one-time redeem, expiry, burn. Logs metadata only. |
 | web | `web/` | Approval page: shows name, purpose, destination, requester, expiry and key fingerprint; masked input; encrypts in the browser (WebCrypto ECDH P-256 + HKDF-SHA-256 + AES-256-GCM). |
 | daemon / cli | `src/daemon.js`, `bin/secret4agent.js` | Creates requests with an ephemeral key pair, prints the approval link, polls, redeems once, decrypts locally, writes the `.env` atomically with `0600`, prints a receipt. |
-| mcp | `src/mcp.js`, `secret4agent mcp` | MCP server over stdio: `request_secret`, `secret_status` for Claude Code, Codex, Hermes, ... |
+| mcp | `src/mcp.js`, `secret4agent mcp` | MCP server over stdio: `request_secret`, `deliver_secret`, `secret_status` for Claude Code, Codex, Hermes, ... |
+| view | `web/view.*`, `/v/<id>#<key>` | One-time view page for secrets an agent hands to the human. |
 | dashboard | `web/dashboard.*`, `/dashboard` | Metadata of requests and revoke. Cannot approve. |
 
 ## Usage
@@ -176,7 +179,7 @@ Example tool result of `request_secret`:
 
 ```
 Send this approval link to the human now, verbatim:
-https://secret.example.lan/r/ekAMNoqVVa-YheVts1n5Pg#Q1x...
+https://secret.example.lan/r/ekAMNoqVVa-YheVts1n5Pg?t=Q1x...
 Key fingerprint (shown on the page): bf30 7a1d 0cdb 0d22
 Secret: GROQ_API_KEY -> /srv/app/hermes.env
 Expires: 2026-12-21T00:28:43.773Z
@@ -187,14 +190,58 @@ A daemon is waiting and will write the value once approved. You will never see t
 Set `S4A_MCP_AUTOWAIT=0` to skip the detached waiter and redeem with
 `secret4agent redeem` from cron instead.
 
+## The other direction: an agent gives the human a secret
+
+Sometimes the agent creates a credential the human needs, for example the
+admin password of a service it just set up. `deliver_secret` hands it over
+without the value passing through the model:
+
+```
+deliver_secret {
+  "name": "PAPERCLIP_ADMIN_PASSWORD",
+  "purpose": "Admin login for Paperclip",
+  "source": "generate",            // or "env:/srv/app/paperclip.env#ADMIN_PASSWORD"
+  "length": 32,
+  "destination": "/srv/app/paperclip.env"   // optional, generate only: also write NAME=value here
+}
+```
+
+1. The daemon (the MCP server process, not the model) generates the value
+   or reads it from a local `.env` file inside `S4A_ALLOWED_DIRS`.
+2. It encrypts the value with AES-256-GCM under a fresh random key and
+   uploads only the ciphertext. The key goes into the link fragment:
+   `https://secret.example.lan/v/<id>#<key>`. Browsers never send the
+   fragment to a server, so the relay cannot decrypt.
+3. The tool returns the link and metadata. The agent sends the link to the
+   human right away.
+4. The human opens the link, checks name, purpose and requester and clicks
+   **Reveal once**. The page fetches the ciphertext (the relay deletes it in
+   the same step) and decrypts locally. Opening the link without clicking
+   (for example a link preview) does not burn it.
+5. `secret_status` reports `viewed`, `expired` or `revoked`. Never the value.
+
+What to know, honestly:
+
+- **The daemon knows the value for a moment** (it generates or reads it, and
+  writes the `.env` destination). The model never does: the tool result
+  contains no value, no length, no hash.
+- **The link is a bearer capability.** Whoever opens it first gets the value.
+  The agent has the link (it has to pass it on), so an agent that opened it
+  itself could read the value. Mitigations: the relay's browser paths sit
+  behind the owner's login, the tool tells the agent not to open it, and the
+  page says "already revealed" if someone was faster. Then rotate the secret.
+- Short expiry (default 15 min); unrevealed ciphertext is deleted on expiry.
+
 ## Dashboard
 
 `/dashboard` lists requests with metadata only: name, purpose, destination,
 agent, expiry, status. It can **revoke** pending or approved requests. It can
 not approve or enter values: that needs the approval token, which exists only
-in the fragment of the exact link the agent sent (`/r/<id>#<token>`). The
-fragment is never sent to the server, so it does not show up in access logs.
-No values, lengths or hashes appear anywhere in the dashboard.
+in the exact link the agent sent (`/r/<id>?t=<token>`). The token is in the
+query so it survives a login redirect in front of the relay; the relay never
+logs URLs, and your proxy should not log query strings. Deliveries appear
+with their metadata too; their key is never on the server. No values,
+lengths or hashes appear anywhere in the dashboard.
 
 ## Relay API
 
@@ -206,10 +253,17 @@ No values, lengths or hashes appear anywhere in the dashboard.
 | `GET` | `/api/approval/:id` | `X-Approval-Token` | metadata for the approval page |
 | `POST` | `/api/approval/:id` | `X-Approval-Token`, same-origin JSON | store ciphertext (only while pending) |
 | `POST` | `/api/approval/:id/decline` | `X-Approval-Token`, same-origin JSON | decline |
-| `GET` | `/r/:id#<token>`, `/static/*` | none | approval page (the page sends the fragment as header) |
+| `GET` | `/r/:id?t=<token>`, `/static/*` | none | approval page (the page sends the token as header) |
+| `POST` | `/api/daemon/deliveries` | create token (optional) | upload a sealed delivery `{name, purpose, sealed, ttlSeconds}` |
+| `GET` | `/v/:id#<key>` | none | one-time view page |
+| `GET` | `/api/view/:id` | link | delivery metadata |
+| `POST` | `/api/view/:id/open` | link, same-origin JSON | returns the ciphertext once, then burns it |
 | `GET` | `/dashboard`, `/api/dashboard/requests` | your login | metadata list |
 | `POST` | `/api/dashboard/requests/:id/revoke` | your login, same-origin JSON | revoke |
 | `GET` | `/health`, `/version` | none | version |
+
+Status of both kinds: `GET /api/daemon/requests/:id` with the redeem or
+status token.
 
 Put everything except `/api/daemon/*` and `/health` behind your own login
 (the dashboard has no login of its own); the daemon paths are protected by
@@ -236,7 +290,7 @@ docker run --rm --network <relay-net> \
   -e S4A_RELAY=http://secret4agent:8080 -e S4A_CREATE_TOKEN=... \
   -e S4A_ALLOWED_DIRS=/srv/app -e S4A_STATE_DIR=/state \
   -v /srv/app:/srv/app -v /root/.secret4agent:/state \
-  --user 0 secret4agent:0.2.0 request --name NAME --purpose "..." --dest /srv/app/app.env --wait
+  --user 0 secret4agent:0.3.0 request --name NAME --purpose "..." --dest /srv/app/app.env --wait
 ```
 
 ## Development
