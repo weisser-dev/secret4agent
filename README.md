@@ -11,8 +11,8 @@ writes it to its destination — an `.env` file, a vault, or a service config.
 The secret value never enters the LLM context, the chat history, or any log.
 The agent only ever learns the secret's name and that it was delivered.
 
-> Status: concept / pre-1.0. This repository currently contains the design.
-> Implementation is in progress.
+> Status: MVP (0.1.0). Relay, approval page and CLI daemon work end to end;
+> the MCP server is not built yet. Node.js >= 20, no npm dependencies.
 
 ## Why
 
@@ -56,18 +56,129 @@ secret4agent removes the value from the conversation entirely.
 - **Self-hostable:** run the relay on your own machine or LAN/Tailscale; no
   account, no tracking, no third-party service required.
 
-## Planned components
+## Components
 
-- `relay` — minimal zero-knowledge relay (ciphertext store, expiry, burn).
-- `daemon` — local agent-side service: generates ephemeral keys, redeems
-  secrets, writes destinations, returns receipts.
-- `mcp` — MCP server exposing `request_secret` and `secret_status` to agents
-  (Claude Code, Codex, Hermes, OpenCode, ...).
-- `cli` — human and agent CLI for requests, approval links and status.
-- `web` — approval page with masked input, purpose display and decline button.
+| Part | Where | What it does |
+| --- | --- | --- |
+| relay | `src/relay.js`, `secret4agent relay` | In-memory store for request metadata and ciphertext; one-time redeem, expiry, burn. Logs metadata only. |
+| web | `web/` | Approval page: shows name, purpose, destination, requester, expiry and key fingerprint; masked input; encrypts in the browser (WebCrypto ECDH P-256 + HKDF-SHA-256 + AES-256-GCM). |
+| daemon / cli | `src/daemon.js`, `bin/secret4agent.js` | Creates requests with an ephemeral key pair, prints the approval link, polls, redeems once, decrypts locally, writes the `.env` atomically with `0600`, prints a receipt. |
+| mcp | planned | `request_secret` / `secret_status` tools for Claude Code, Codex, Hermes, ... |
 
-See [docs/architecture.md](docs/architecture.md) and
-[docs/threat-model.md](docs/threat-model.md).
+## Usage
+
+### 1. Run the relay
+
+```sh
+docker compose up -d          # example in docker-compose.yml, listens on 127.0.0.1:8080
+# or without Docker:
+S4A_PUBLIC_URL=https://secret.example.lan node bin/secret4agent.js relay
+```
+
+Relay settings (environment):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `S4A_PUBLIC_URL` | `http://localhost:8080` | Base URL used in approval links. Must be HTTPS (WebCrypto needs a secure context). |
+| `S4A_CREATE_TOKEN` | empty | If set, creating requests needs `Authorization: Bearer <token>`. Recommended. |
+| `S4A_DEFAULT_TTL` | `900` | Request lifetime in seconds (15 min). |
+| `S4A_MAX_TTL` | `86400` | Upper bound a daemon may ask for. |
+| `S4A_PORT` | `8080` | Listen port. |
+
+Everything is kept in memory: a restart burns all open requests.
+
+### 2. Request a secret (agent side)
+
+```sh
+export S4A_RELAY=https://secret.example.lan
+export S4A_CREATE_TOKEN=...                 # if the relay requires it
+export S4A_ALLOWED_DIRS=/srv/app            # where the daemon may write (default: cwd)
+
+secret4agent request --name OPENROUTER_API_KEY \
+  --purpose "Hermes fallback provider" --dest /srv/app/hermes.env --wait
+```
+
+Output (the agent may see all of this, it contains no secret):
+
+```
+requested OPENROUTER_API_KEY -> /srv/app/hermes.env
+approve:     https://secret.example.lan/r/3q2-...
+fingerprint: 4f1a 09c2 77de 0b31
+expires:     2026-12-20T23:15:00.000Z
+id:          3q2-...
+delivered OPENROUTER_API_KEY -> /srv/app/hermes.env at 2026-12-20T23:02:11.512Z
+```
+
+The human opens the link, checks name, purpose and destination, pastes the
+value into the masked field and clicks *Encrypt and send* (or *Decline*).
+The daemon redeems the ciphertext exactly once, decrypts it locally and sets
+`NAME=value` in the destination file: other lines stay untouched, an existing
+`NAME=` line is replaced, the file is written via temp file + `fsync` +
+`rename` with mode `0600` (owner preserved when running as root).
+
+Other commands:
+
+```sh
+secret4agent request ...      # without --wait: create only, private key goes to the state dir
+secret4agent wait [ID...]     # wait and redeem (all pending if no ID), --timeout SECONDS
+secret4agent redeem           # one pass for cron/routines: redeem what is approved, drop expired
+secret4agent list             # pending requests of this daemon (metadata only)
+secret4agent --json ...       # receipts as JSON lines
+```
+
+The daemon keeps the ephemeral private key and the redeem token in
+`S4A_STATE_DIR` (default `~/.secret4agent`, directory `0700`, files `0600`)
+until the request is delivered, declined or expired; then the state file is
+deleted.
+
+### Relay API
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/daemon/requests` | create token (optional) | create `{name, purpose, destination, publicKey, ttlSeconds, requester}` |
+| `GET` | `/api/daemon/requests/:id` | redeem token | status: `pending`, `approved`, `redeemed`, `declined`, `expired` |
+| `POST` | `/api/daemon/requests/:id/redeem` | redeem token | returns the ciphertext once, then burns it |
+| `GET` | `/api/approval/:id` | link | metadata for the approval page |
+| `POST` | `/api/approval/:id` | link, same-origin JSON | store ciphertext (only while pending) |
+| `POST` | `/api/approval/:id/decline` | link, same-origin JSON | decline |
+| `GET` | `/r/:id`, `/static/*` | link | approval page |
+| `GET` | `/health`, `/version` | none | version |
+
+Put the browser paths (`/r/`, `/static/`, `/api/approval/`) behind your own
+login if the relay is reachable by more people than the approver; the daemon
+paths are protected by tokens.
+
+## Deploy
+
+The relay is a single small container (`Dockerfile`, no dependencies, runs as
+`node`, healthcheck `/health`). Recommended setup:
+
+- private network only (LAN, VPN, Tailscale), no public exposure;
+- TLS terminated by a reverse proxy (Caddy, nginx) with a valid certificate,
+  for example `reverse_proxy secret4agent:8080`;
+- `S4A_CREATE_TOKEN` set, and the approval paths behind a login/forward-auth;
+- reverse proxy access logs without query strings and request bodies (the
+  relay never sees plaintext, but keep logs metadata-only anyway).
+
+The daemon runs next to the agent, on the host that owns the destination file
+(for containers: mount the destination directory and the state directory).
+Example one-shot daemon in Docker:
+
+```sh
+docker run --rm --network <relay-net> \
+  -e S4A_RELAY=http://secret4agent:8080 -e S4A_CREATE_TOKEN=... \
+  -e S4A_ALLOWED_DIRS=/srv/app -e S4A_STATE_DIR=/state \
+  -v /srv/app:/srv/app -v /root/.secret4agent:/state \
+  --user 0 secret4agent:0.1.0 request --name NAME --purpose "..." --dest /srv/app/app.env --wait
+```
+
+## Development
+
+```sh
+npm test      # node:test: crypto, relay (burn, expiry, CSRF, logs), end to end with the CLI
+```
+
+Tests use dummy values only.
 
 ## Non-goals
 

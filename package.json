@@ -1,0 +1,26 @@
+{
+  "name": "secret4agent",
+  "version": "0.1.0",
+  "description": "Send secrets to AI agents without pasting them into a chat: zero-knowledge relay, browser-side encryption, one-time redemption.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "secret4agent": "bin/secret4agent.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "web"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node bin/secret4agent.js relay",
+    "test": "node --test test/*.test.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/weisser-dev/secret4agent.git"
+  }
+}

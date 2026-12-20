@@ -1,0 +1,17 @@
+# Example: run the relay locally. Put it behind HTTPS (WebCrypto needs a secure context
+# for anything but localhost) and keep it on a private network.
+services:
+  secret4agent:
+    build: .
+    image: secret4agent:0.1.0
+    init: true
+    restart: unless-stopped
+    environment:
+      - S4A_PUBLIC_URL=http://localhost:8080
+      # - S4A_CREATE_TOKEN=change-me   # require a bearer token for creating requests
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
