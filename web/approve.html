@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>secret4agent: approve request</title>
+<link rel="stylesheet" href="/static/style.css">
+<script type="module" src="/static/approve.js"></script>
+</head>
+<body>
+<main class="card" aria-live="polite">
+  <h1 data-i18n="title">Secret request</h1>
+  <p id="state" class="muted" data-i18n="loading">Loading…</p>
+
+  <section id="request" hidden>
+    <dl class="meta">
+      <dt data-i18n="name">Secret</dt><dd><code id="f-name"></code></dd>
+      <dt data-i18n="purpose">Purpose</dt><dd id="f-purpose"></dd>
+      <dt data-i18n="destination">Destination</dt><dd><code id="f-destination"></code></dd>
+      <dt data-i18n="requester">Requested by</dt><dd id="f-requester"></dd>
+      <dt data-i18n="expires">Expires</dt><dd id="f-expires"></dd>
+      <dt data-i18n="fingerprint">Key fingerprint</dt><dd><code id="f-fingerprint"></code></dd>
+    </dl>
+    <p class="hint" data-i18n="hint">The value is encrypted in this browser for this request only. The server stores ciphertext and deletes it after the single redemption or on expiry.</p>
+
+    <form id="form" autocomplete="off" novalidate>
+      <label for="value" data-i18n="valueLabel">Secret value</label>
+      <input id="value" name="value" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+      <div class="actions">
+        <button id="send" type="submit" data-i18n="send">Encrypt and send</button>
+        <button id="decline" type="button" class="secondary" data-i18n="decline">Decline</button>
+      </div>
+    </form>
+  </section>
+
+  <p id="error" class="error" role="alert" hidden></p>
+</main>
+</body>
+</html>
