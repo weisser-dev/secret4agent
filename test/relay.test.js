@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateRecipientKeys, seal } from '../web/seal.js';
-import { startRelay, browserApprove } from './helpers.js';
+import { startRelay, browserApprove, parseApproveUrl } from './helpers.js';
 
 async function create(url, body = {}, headers = {}) {
   const { publicKey } = await generateRecipientKeys();
@@ -20,7 +20,7 @@ test('create requires the create token when configured', async () => {
     assert.equal((await create(relay.url, {}, { Authorization: 'Bearer nope' })).res.status, 401);
     const ok = await create(relay.url, {}, { Authorization: 'Bearer ct' });
     assert.equal(ok.res.status, 201);
-    assert.match(ok.data.approveUrl, /\/r\/[A-Za-z0-9_-]{22}$/);
+    assert.match(ok.data.approveUrl, /\/r\/[A-Za-z0-9_-]{22}#[A-Za-z0-9_-]{32}$/);
   } finally {
     await relay.close();
   }
@@ -59,9 +59,10 @@ test('approval: same-origin JSON only, once only, redeem burns', async () => {
     const wrong = await fetch(`${relay.url}/api/daemon/requests/${id}/redeem`, { method: 'POST', headers: { Authorization: 'Bearer x' } });
     assert.equal(wrong.status, 403);
 
-    assert.equal((await browserApprove(relay.url, id, 'dummy', { seal })).status, 200);
+    assert.equal((await browserApprove(relay.url, data.approveUrl, 'dummy', { seal })).status, 200);
     // second approval is refused (no value substitution)
-    const meta = await (await fetch(`${relay.url}/api/approval/${id}`)).json();
+    const tok = { 'X-Approval-Token': parseApproveUrl(data.approveUrl).token };
+    const meta = await (await fetch(`${relay.url}/api/approval/${id}`, { headers: tok })).json();
     assert.equal(meta.status, 'approved');
     assert.equal(meta.publicKey, undefined);
 
@@ -82,7 +83,7 @@ test('expiry burns pending and approved requests', async () => {
   try {
     const a = await create(relay.url, { ttlSeconds: 60 });
     const b = await create(relay.url, { ttlSeconds: 60 });
-    assert.equal((await browserApprove(relay.url, b.data.id, 'dummy', { seal })).status, 200);
+    assert.equal((await browserApprove(relay.url, b.data.approveUrl, 'dummy', { seal })).status, 200);
     clock += 61_000;
     const sa = await (await fetch(`${relay.url}/api/daemon/requests/${a.data.id}`, { headers: { Authorization: `Bearer ${a.data.redeemToken}` } })).json();
     assert.equal(sa.status, 'expired');
@@ -92,7 +93,7 @@ test('expiry burns pending and approved requests', async () => {
     // approving an expired request is refused
     const late = await fetch(`${relay.url}/api/approval/${a.data.id}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Approval-Token': parseApproveUrl(a.data.approveUrl).token },
       body: JSON.stringify({ sealed: { v: 1, epk: 'AA', iv: 'AA', ct: 'AA' } }),
     });
     assert.equal(late.status, 409);
@@ -109,7 +110,7 @@ test('audit log has metadata only', async () => {
   const relay = await startRelay();
   try {
     const { data } = await create(relay.url);
-    await browserApprove(relay.url, data.id, 'dummy-secret-do-not-log', { seal });
+    await browserApprove(relay.url, data.approveUrl, 'dummy-secret-do-not-log', { seal });
     await fetch(`${relay.url}/api/daemon/requests/${data.id}/redeem`, { method: 'POST', headers: { Authorization: `Bearer ${data.redeemToken}` } });
     const text = JSON.stringify(relay.logs);
     assert.deepEqual(relay.logs.map((l) => l.event), ['created', 'approved', 'redeemed']);
@@ -132,6 +133,44 @@ test('security headers on the approval page', async () => {
     assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
     assert.equal((await fetch(`${relay.url}/static/../package.json`)).status, 404);
     assert.equal((await (await fetch(`${relay.url}/health`)).json()).ok, true);
+  } finally {
+    await relay.close();
+  }
+});
+
+test('approval needs the exact link token; dashboard shows metadata only and can revoke but not approve', async () => {
+  const relay = await startRelay();
+  try {
+    const { data, publicKey } = await create(relay.url);
+    const id = data.id;
+    // without or with a wrong token: no metadata, no approve, no decline
+    assert.equal((await fetch(`${relay.url}/api/approval/${id}`)).status, 403);
+    assert.equal((await fetch(`${relay.url}/api/approval/${id}`, { headers: { 'X-Approval-Token': 'wrong' } })).status, 403);
+    const sealed = await seal('dummy', publicKey, { id, name: 'DUMMY_KEY', destination: '/tmp/x.env' });
+    const noTok = await fetch(`${relay.url}/api/approval/${id}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sealed }) });
+    assert.equal(noTok.status, 403);
+    assert.equal((await fetch(`${relay.url}/api/approval/${id}/decline`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 403);
+
+    const list = await (await fetch(`${relay.url}/api/dashboard/requests`)).json();
+    assert.equal(list.requests.length, 1);
+    assert.deepEqual(Object.keys(list.requests[0]).sort(), ['createdAt', 'destination', 'expiresAt', 'id', 'name', 'purpose', 'requester', 'status']);
+    const raw = JSON.stringify(list);
+    assert.ok(!raw.includes(publicKey) && !raw.includes(data.redeemToken) && !raw.includes(parseApproveUrl(data.approveUrl).token));
+
+    // revoke: cross-site refused, same-origin JSON works, then approval is impossible
+    const xs = await fetch(`${relay.url}/api/dashboard/requests/${id}/revoke`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: '{}' });
+    assert.equal(xs.status, 415);
+    const rv = await fetch(`${relay.url}/api/dashboard/requests/${id}/revoke`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(rv.status, 200);
+    const late = await fetch(`${relay.url}/api/approval/${id}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Approval-Token': parseApproveUrl(data.approveUrl).token },
+      body: JSON.stringify({ sealed }),
+    });
+    assert.equal(late.status, 409);
+    const st = await (await fetch(`${relay.url}/api/daemon/requests/${id}`, { headers: { Authorization: `Bearer ${data.redeemToken}` } })).json();
+    assert.equal(st.status, 'revoked');
+    assert.deepEqual(relay.logs.map((l) => l.event), ['created', 'revoked']);
   } finally {
     await relay.close();
   }

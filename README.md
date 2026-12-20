@@ -11,8 +11,8 @@ writes it to its destination — an `.env` file, a vault, or a service config.
 The secret value never enters the LLM context, the chat history, or any log.
 The agent only ever learns the secret's name and that it was delivered.
 
-> Status: MVP (0.1.0). Relay, approval page and CLI daemon work end to end;
-> the MCP server is not built yet. Node.js >= 20, no npm dependencies.
+> Status: MVP (0.2.0). Relay, approval page, dashboard, CLI daemon and MCP
+> server work end to end. Node.js >= 20, no npm dependencies.
 
 ## Why
 
@@ -63,7 +63,8 @@ secret4agent removes the value from the conversation entirely.
 | relay | `src/relay.js`, `secret4agent relay` | In-memory store for request metadata and ciphertext; one-time redeem, expiry, burn. Logs metadata only. |
 | web | `web/` | Approval page: shows name, purpose, destination, requester, expiry and key fingerprint; masked input; encrypts in the browser (WebCrypto ECDH P-256 + HKDF-SHA-256 + AES-256-GCM). |
 | daemon / cli | `src/daemon.js`, `bin/secret4agent.js` | Creates requests with an ephemeral key pair, prints the approval link, polls, redeems once, decrypts locally, writes the `.env` atomically with `0600`, prints a receipt. |
-| mcp | planned | `request_secret` / `secret_status` tools for Claude Code, Codex, Hermes, ... |
+| mcp | `src/mcp.js`, `secret4agent mcp` | MCP server over stdio: `request_secret`, `secret_status` for Claude Code, Codex, Hermes, ... |
+| dashboard | `web/dashboard.*`, `/dashboard` | Metadata of requests and revoke. Cannot approve. |
 
 ## Usage
 
@@ -131,22 +132,88 @@ The daemon keeps the ephemeral private key and the redeem token in
 until the request is delivered, declined or expired; then the state file is
 deleted.
 
-### Relay API
+### Use it from an agent (MCP)
+
+Register the MCP server once on the machine that owns the destination files.
+It reads the same `S4A_*` settings as the CLI.
+
+Claude Code:
+
+```sh
+claude mcp add secret4agent --scope user \
+  -e S4A_RELAY=https://secret.example.lan \
+  -e S4A_CREATE_TOKEN_FILE=/root/.secret4agent/create-token \
+  -e S4A_ALLOWED_DIRS=/srv/app \
+  -e S4A_REQUESTER="Claude Code on host-a" \
+  -- node /opt/secret4agent/bin/secret4agent.js mcp
+```
+
+Codex (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.secret4agent]
+command = "node"
+args = ["/opt/secret4agent/bin/secret4agent.js", "mcp"]
+env = { S4A_RELAY = "https://secret.example.lan", S4A_CREATE_TOKEN_FILE = "/root/.secret4agent/create-token", S4A_ALLOWED_DIRS = "/srv/app", S4A_REQUESTER = "Codex on host-a" }
+```
+
+Flow:
+
+1. The agent calls `request_secret` with `name`, `purpose`, `destination`
+   (absolute path of the `.env` file) and optionally `ttl_seconds`.
+2. The tool creates the request, starts a detached waiter on the host and
+   returns the approval link and the key fingerprint. **The agent must send
+   the link to the human right away** (chat, issue, ticket); the tool
+   description says so. A link that only sits in a log helps nobody.
+3. The human opens the link, checks name, purpose, destination and
+   fingerprint, enters the value (or declines).
+4. The waiter redeems once, writes the file and records a receipt.
+5. The agent calls `secret_status` (with the id, or without for all) and gets
+   `pending`, `approved`, `delivered`, `declined`, `revoked` or `expired` plus
+   name, destination and time. Never the value, its length or a hash.
+
+Example tool result of `request_secret`:
+
+```
+Send this approval link to the human now, verbatim:
+https://secret.example.lan/r/ekAMNoqVVa-YheVts1n5Pg#Q1x...
+Key fingerprint (shown on the page): bf30 7a1d 0cdb 0d22
+Secret: GROQ_API_KEY -> /srv/app/hermes.env
+Expires: 2026-12-21T00:28:43.773Z
+Request id: ekAMNoqVVa-YheVts1n5Pg
+A daemon is waiting and will write the value once approved. You will never see the value.
+```
+
+Set `S4A_MCP_AUTOWAIT=0` to skip the detached waiter and redeem with
+`secret4agent redeem` from cron instead.
+
+## Dashboard
+
+`/dashboard` lists requests with metadata only: name, purpose, destination,
+agent, expiry, status. It can **revoke** pending or approved requests. It can
+not approve or enter values: that needs the approval token, which exists only
+in the fragment of the exact link the agent sent (`/r/<id>#<token>`). The
+fragment is never sent to the server, so it does not show up in access logs.
+No values, lengths or hashes appear anywhere in the dashboard.
+
+## Relay API
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
 | `POST` | `/api/daemon/requests` | create token (optional) | create `{name, purpose, destination, publicKey, ttlSeconds, requester}` |
 | `GET` | `/api/daemon/requests/:id` | redeem token | status: `pending`, `approved`, `redeemed`, `declined`, `expired` |
 | `POST` | `/api/daemon/requests/:id/redeem` | redeem token | returns the ciphertext once, then burns it |
-| `GET` | `/api/approval/:id` | link | metadata for the approval page |
-| `POST` | `/api/approval/:id` | link, same-origin JSON | store ciphertext (only while pending) |
-| `POST` | `/api/approval/:id/decline` | link, same-origin JSON | decline |
-| `GET` | `/r/:id`, `/static/*` | link | approval page |
+| `GET` | `/api/approval/:id` | `X-Approval-Token` | metadata for the approval page |
+| `POST` | `/api/approval/:id` | `X-Approval-Token`, same-origin JSON | store ciphertext (only while pending) |
+| `POST` | `/api/approval/:id/decline` | `X-Approval-Token`, same-origin JSON | decline |
+| `GET` | `/r/:id#<token>`, `/static/*` | none | approval page (the page sends the fragment as header) |
+| `GET` | `/dashboard`, `/api/dashboard/requests` | your login | metadata list |
+| `POST` | `/api/dashboard/requests/:id/revoke` | your login, same-origin JSON | revoke |
 | `GET` | `/health`, `/version` | none | version |
 
-Put the browser paths (`/r/`, `/static/`, `/api/approval/`) behind your own
-login if the relay is reachable by more people than the approver; the daemon
-paths are protected by tokens.
+Put everything except `/api/daemon/*` and `/health` behind your own login
+(the dashboard has no login of its own); the daemon paths are protected by
+tokens.
 
 ## Deploy
 
@@ -169,7 +236,7 @@ docker run --rm --network <relay-net> \
   -e S4A_RELAY=http://secret4agent:8080 -e S4A_CREATE_TOKEN=... \
   -e S4A_ALLOWED_DIRS=/srv/app -e S4A_STATE_DIR=/state \
   -v /srv/app:/srv/app -v /root/.secret4agent:/state \
-  --user 0 secret4agent:0.1.0 request --name NAME --purpose "..." --dest /srv/app/app.env --wait
+  --user 0 secret4agent:0.2.0 request --name NAME --purpose "..." --dest /srv/app/app.env --wait
 ```
 
 ## Development

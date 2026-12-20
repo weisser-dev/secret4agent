@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>secret4agent: requests</title>
+<link rel="stylesheet" href="/static/style.css">
+<script type="module" src="/static/dashboard.js"></script>
+</head>
+<body>
+<main class="card wide">
+  <h1 data-i18n="dashTitle">Secret requests</h1>
+  <p class="hint" data-i18n="dashHint">Metadata only.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr>
+        <th data-i18n="colName">Secret</th><th data-i18n="colPurpose">Purpose</th><th data-i18n="colDestination">Destination</th>
+        <th data-i18n="colRequester">Agent</th><th data-i18n="colExpires">Expires</th><th data-i18n="colStatus">Status</th><th></th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <p id="empty" class="muted" data-i18n="dashEmpty" hidden>No requests.</p>
+  <p id="error" class="error" role="alert" hidden></p>
+</main>
+</body>
+</html>

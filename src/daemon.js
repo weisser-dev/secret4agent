@@ -87,6 +87,33 @@ export async function loadStates(stateDir = defaultStateDir(), ids = []) {
   return states;
 }
 
+// Receipts: metadata only (id, name, destination, status, time). Never value, length or hash.
+async function writeReceipt(stateDir, res) {
+  const dir = path.join(stateDir, 'receipts');
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  const prev = await readReceipt(res.id, stateDir);
+  if (prev && prev.status === 'delivered') return; // a concurrent checker must not overwrite a delivery
+  const receipt = { id: res.id, name: res.name, destination: res.destination, status: res.status, at: res.deliveredAt || new Date().toISOString() };
+  if (res.error) receipt.error = res.error;
+  await fs.writeFile(path.join(dir, `${res.id}.json`), JSON.stringify(receipt), { mode: 0o600 });
+}
+
+export async function readReceipt(id, stateDir = defaultStateDir()) {
+  if (!/^[A-Za-z0-9_-]{22}$/.test(id)) return null;
+  try {
+    return JSON.parse(await fs.readFile(path.join(stateDir, 'receipts', `${id}.json`), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/** Create token from S4A_CREATE_TOKEN or the file named by S4A_CREATE_TOKEN_FILE. */
+export async function createTokenFromEnv() {
+  if (process.env.S4A_CREATE_TOKEN) return process.env.S4A_CREATE_TOKEN;
+  if (process.env.S4A_CREATE_TOKEN_FILE) return (await fs.readFile(process.env.S4A_CREATE_TOKEN_FILE, 'utf8')).trim();
+  return '';
+}
+
 async function dropState(stateDir, id) {
   await fs.rm(path.join(stateDir, `${id}.json`), { force: true });
 }
@@ -130,7 +157,15 @@ export async function createRequest({ relay, createToken, name, purpose, dest, t
  * Checks one request once. If approved: redeem (burns it on the relay),
  * decrypt, write, delete the local state. Returns a receipt-style result.
  */
-export async function checkOnce(state, { stateDir = defaultStateDir(), allowed } = {}) {
+export async function checkOnce(state, opts = {}) {
+  const res = await checkOnceInner(state, opts);
+  if (FINAL.has(res.status) || (res.status === 'error' && /^redeemed/.test(res.error || ''))) {
+    await writeReceipt(opts.stateDir || defaultStateDir(), res);
+  }
+  return res;
+}
+
+async function checkOnceInner(state, { stateDir = defaultStateDir(), allowed } = {}) {
   const base = { id: state.id, name: state.name, destination: state.destination };
   const s = await api(state.relay, 'GET', `api/daemon/requests/${state.id}`, { token: state.redeemToken });
   if (s.status === 404) {
@@ -172,7 +207,7 @@ export async function checkOnce(state, { stateDir = defaultStateDir(), allowed }
   return { ...base, status: 'delivered', deliveredAt: new Date().toISOString() };
 }
 
-const FINAL = new Set(['delivered', 'declined', 'expired', 'gone', 'redeemed']);
+const FINAL = new Set(['delivered', 'declined', 'revoked', 'expired', 'gone', 'redeemed']);
 
 /** Polls until every given request is final. Calls onResult for each final result. */
 export async function waitAll(states, { intervalMs = 3000, timeoutMs = 0, onResult = () => {}, ...opts } = {}) {
@@ -210,4 +245,12 @@ export async function waitAll(states, { intervalMs = 3000, timeoutMs = 0, onResu
     await new Promise((r) => setTimeout(r, intervalMs));
   }
   return results;
+}
+
+/** Status without redeeming: what an agent may see (never the value). */
+export async function peekStatus(state) {
+  const s = await api(state.relay, 'GET', `api/daemon/requests/${state.id}`, { token: state.redeemToken });
+  if (s.status === 404) return 'gone';
+  if (s.status !== 200) return 'unknown';
+  return s.data.status;
 }

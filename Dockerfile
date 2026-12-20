@@ -1,7 +1,7 @@
 # secret4agent relay (and CLI). No npm dependencies; Node built-ins only.
 FROM node:22.24.0-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
 
-ARG VERSION=0.1.0
+ARG VERSION=0.2.0
 LABEL org.opencontainers.image.title="secret4agent" \
       org.opencontainers.image.description="Zero-knowledge relay for one-time secret delivery to AI agents" \
       org.opencontainers.image.source="https://github.com/weisser-dev/secret4agent" \

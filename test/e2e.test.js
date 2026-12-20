@@ -54,13 +54,13 @@ test('request --wait, approve in browser, delivered once into .env (0600, atomic
     await fs.writeFile(envFile, 'OTHER=keep\nDUMMY_API_KEY=old\n# comment\n', { mode: 0o644 });
     const run = runCli(['request', '--name', 'DUMMY_API_KEY', '--purpose', 'e2e test', '--dest', envFile, '--ttl', '120', '--wait'], env);
     const url = await until(() => /approve:\s+(\S+)/.exec(run.out())?.[1]);
-    const id = url.split('/').pop();
+    const id = new URL(url).pathname.split('/').pop();
     assert.match(run.out(), /fingerprint: [0-9a-f]{4} /);
 
     const st = await fs.stat(path.join(env.S4A_STATE_DIR, `${id}.json`));
     assert.equal(st.mode & 0o777, 0o600);
 
-    assert.equal((await browserApprove(relay.url, id, DUMMY, { seal })).status, 200);
+    assert.equal((await browserApprove(relay.url, url, DUMMY, { seal })).status, 200);
     const { code, out, err } = await run.done;
     assert.equal(code, 0, err);
     assert.match(out, /^delivered DUMMY_API_KEY -> .*app\.env at \d{4}-\d\d-\d\dT/m);
@@ -70,10 +70,13 @@ test('request --wait, approve in browser, delivered once into .env (0600, atomic
     assert.equal(await fs.readFile(envFile, 'utf8'), `OTHER=keep\nDUMMY_API_KEY=${DUMMY}\n# comment\n`);
     assert.equal((await fs.stat(envFile)).mode & 0o777, 0o600);
     assert.deepEqual((await fs.readdir(target)).sort(), ['app.env'], 'no temp files left');
-    assert.deepEqual(await fs.readdir(env.S4A_STATE_DIR), [], 'state (private key) removed after delivery');
+    assert.deepEqual(await fs.readdir(env.S4A_STATE_DIR), ['receipts'], 'state (private key) removed after delivery');
+    const receipt = JSON.parse(await fs.readFile(path.join(env.S4A_STATE_DIR, 'receipts', `${id}.json`), 'utf8'));
+    assert.deepEqual(Object.keys(receipt).sort(), ['at', 'destination', 'id', 'name', 'status']);
+    assert.equal(receipt.status, 'delivered');
 
     // burned on the relay: a second redeem attempt is impossible
-    const again = await fetch(`${relay.url}/api/approval/${id}`);
+    const again = await fetch(`${relay.url}/api/approval/${id}`, { headers: { 'X-Approval-Token': new URL(url).hash.slice(1) } });
     assert.equal((await again.json()).status, 'redeemed');
     assert.ok(!JSON.stringify(relay.logs).includes(DUMMY));
   } finally {
@@ -87,12 +90,12 @@ test('routine mode: request now, redeem pass later', async () => {
     const envFile = path.join(target, 'new.env');
     const created = await runCli(['request', '--name', 'DUMMY_TOKEN', '--purpose', 'routine', '--dest', envFile, '--json'], env).done;
     assert.equal(created.code, 0, created.err);
-    const { id } = JSON.parse(created.out);
+    const { id, approveUrl } = JSON.parse(created.out);
 
     const pass1 = await runCli(['redeem'], env).done;
     assert.equal(pass1.out, '', 'nothing to report while pending');
 
-    await browserApprove(relay.url, id, DUMMY, { seal });
+    await browserApprove(relay.url, approveUrl, DUMMY, { seal });
     const pass2 = await runCli(['redeem', '--json'], env).done;
     const receipt = JSON.parse(pass2.out);
     assert.deepEqual(Object.keys(receipt).sort(), ['deliveredAt', 'destination', 'id', 'name', 'status']);
@@ -130,7 +133,12 @@ test('decline: daemon reports declined, writes nothing', async () => {
     const envFile = path.join(target, 'x.env');
     const run = runCli(['request', '--name', 'DUMMY_X', '--purpose', 'decline', '--dest', envFile, '--wait'], env);
     const url = await until(() => /approve:\s+(\S+)/.exec(run.out())?.[1]);
-    const res = await fetch(`${relay.url}/api/approval/${url.split('/').pop()}/decline`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const u = new URL(url);
+    const res = await fetch(`${relay.url}/api/approval/${u.pathname.split('/').pop()}/decline`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Approval-Token': u.hash.slice(1) },
+      body: '{}',
+    });
     assert.equal(res.status, 200);
     const { code, out } = await run.done;
     assert.equal(code, 1);

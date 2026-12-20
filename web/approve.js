@@ -3,6 +3,9 @@ import { t, applyStrings } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
 const id = location.pathname.split('/').pop();
+// The approval token is in the fragment, so it never reaches server or proxy logs.
+const token = location.hash.slice(1);
+const authHeaders = { Accept: 'application/json', 'X-Approval-Token': token };
 
 function showState(text, isError = false) {
   $('state').textContent = text;
@@ -27,7 +30,11 @@ async function load() {
     showState(t('unsupported'), true);
     return;
   }
-  const res = await fetch(`/api/approval/${encodeURIComponent(id)}`, { headers: { Accept: 'application/json' } });
+  if (!token) {
+    showState(t('noToken'), true);
+    return;
+  }
+  const res = await fetch(`/api/approval/${encodeURIComponent(id)}`, { headers: authHeaders });
   if (!res.ok) {
     showState(t('notFound'), true);
     return;
@@ -65,7 +72,7 @@ async function load() {
       $('value').value = '';
       const r = await fetch(`/api/approval/${encodeURIComponent(id)}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({ sealed }),
       });
       if (!r.ok) throw new Error(String(r.status));
@@ -81,7 +88,7 @@ async function load() {
     send.disabled = decline.disabled = true;
     const r = await fetch(`/api/approval/${encodeURIComponent(id)}/decline`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers: { ...authHeaders, 'Content-Type': 'application/json' },
       body: '{}',
     });
     if (r.ok) finish(t('declinedNow'));

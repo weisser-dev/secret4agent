@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
+### Added
+
+- MCP server (`secret4agent mcp`, JSON-RPC over stdio) with `request_secret`
+  (creates the request, starts a detached waiter, returns link and fingerprint)
+  and `secret_status` (status and receipts only).
+- Dashboard (`/dashboard`): metadata of requests (name, purpose, destination,
+  agent, expiry, status) and revoke. It cannot approve.
+- Receipts on the daemon side (`<state dir>/receipts`, metadata only).
+- `S4A_CREATE_TOKEN_FILE` as an alternative to `S4A_CREATE_TOKEN`.
+
+### Changed
+
+- **Breaking:** approval links carry an approval token in the URL fragment
+  (`/r/<id>#<token>`). Reading the request, approving and declining need it;
+  a request id alone (for example from the dashboard) is not enough.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added
@@ -22,5 +40,6 @@ All notable changes to this project are documented here. The format follows
   receipts without value, length or hash.
 - Dockerfile (Node 22 Alpine, no npm at runtime), example compose file, tests.
 
-[Unreleased]: https://github.com/weisser-dev/secret4agent/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/weisser-dev/secret4agent/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/weisser-dev/secret4agent/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/weisser-dev/secret4agent/releases/tag/v0.1.0
