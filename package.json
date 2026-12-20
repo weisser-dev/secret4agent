@@ -1,6 +1,6 @@
 {
   "name": "secret4agent",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Send secrets to AI agents without pasting them into a chat: zero-knowledge relay, browser-side encryption, one-time redemption.",
   "license": "MIT",
   "type": "module",
