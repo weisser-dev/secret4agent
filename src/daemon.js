@@ -162,6 +162,9 @@ export async function checkOnce(state, { stateDir = defaultStateDir(), allowed }
   }
   try {
     await writeEnvVar(destPath, state.name, value);
+  } catch (err) {
+    await dropState(stateDir, state.id);
+    return { ...base, status: 'error', error: `redeemed but writing the destination failed (${err.code || err.message}), request a new one` };
   } finally {
     value = null;
   }
