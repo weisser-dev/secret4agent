@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-20
+
+### Added
+
+- `deliver_secret` (MCP) for the other direction, agent to human: the daemon
+  generates a password (optionally also writing it to a `.env` file) or reads
+  a value from a local `.env` file, seals it with a random key that only goes
+  into the link fragment and uploads ciphertext. One-time view page `/v/<id>`
+  with an explicit "Reveal once" click, burn after view, short expiry.
+  `secret_status` reports `viewed`.
+- Dashboard lists deliveries too (metadata only).
+
+### Changed
+
+- Approval links use `?t=<token>` instead of `#<token>` so they survive a
+  login redirect in front of the relay (the fragment was lost after the
+  servDash login). Old `#` links still work. The page removes the token from
+  the address bar.
+- The approval page shows the error type when encrypting or sending fails.
+
 ## [0.2.0] - 2026-12-20
 
 ### Added
@@ -40,6 +60,7 @@ All notable changes to this project are documented here. The format follows
   receipts without value, length or hash.
 - Dockerfile (Node 22 Alpine, no npm at runtime), example compose file, tests.
 
-[Unreleased]: https://github.com/weisser-dev/secret4agent/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/weisser-dev/secret4agent/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/weisser-dev/secret4agent/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/weisser-dev/secret4agent/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/weisser-dev/secret4agent/releases/tag/v0.1.0
