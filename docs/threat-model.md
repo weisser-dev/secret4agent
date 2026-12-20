@@ -26,3 +26,15 @@
 - Never return a value through MCP/CLI to an agent.
 - Destinations are written atomically with `0600` permissions.
 - All metadata audit entries are append-only and value-free.
+
+## Deliveries (agent to human)
+
+- The value exists in plaintext in the daemon process while it is generated
+  or read and sealed, and in the destination file if one is given. It never
+  enters the model context or the MCP channel.
+- The view link (`/v/<id>#<key>`) is a bearer capability. The key is only in
+  the fragment, so the relay and proxies never see it; the agent does see the
+  link. Burn after the first reveal makes misuse visible ("already
+  revealed") but cannot prevent it. Keep browser paths behind a login.
+- Reveal needs a same-origin POST, so link previews that only GET the page do
+  not burn it.
