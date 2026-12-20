@@ -13,6 +13,7 @@ const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'w
 const STATIC_FILES = {
   'approve.js': 'text/javascript; charset=utf-8',
   'dashboard.js': 'text/javascript; charset=utf-8',
+  'view.js': 'text/javascript; charset=utf-8',
   'seal.js': 'text/javascript; charset=utf-8',
   'i18n.js': 'text/javascript; charset=utf-8',
   'style.css': 'text/css; charset=utf-8',
@@ -100,11 +101,12 @@ export function createRelay(opts = {}) {
     r.purgeAt = Math.max(now(), r.expiresAt) + TOMBSTONE_MS;
   }
 
-  function get(id) {
+  // kind: 'request' (human -> agent) or 'delivery' (agent -> human); undefined accepts both.
+  function get(id, kind) {
     sweep();
     if (!ID_RE.test(id)) throw new HttpError(404, 'not_found');
     const r = requests.get(id);
-    if (!r) throw new HttpError(404, 'not_found');
+    if (!r || (kind && r.kind !== kind)) throw new HttpError(404, 'not_found');
     return r;
   }
 
@@ -166,11 +168,17 @@ export function createRelay(opts = {}) {
 
   // ---- handlers ----
 
+  function requireCreateToken(req) {
+    if (!createToken) return;
+    if (!timingSafeEqual(hashToken(bearer(req)), hashToken(createToken))) throw new HttpError(401, 'unauthorized');
+  }
+
+  function openCount() {
+    return [...requests.values()].filter((r) => r.status === 'pending' || r.status === 'approved').length;
+  }
+
   async function createRequest(req) {
-    if (createToken) {
-      const ok = timingSafeEqual(hashToken(bearer(req)), hashToken(createToken));
-      if (!ok) throw new HttpError(401, 'unauthorized');
-    }
+    requireCreateToken(req);
     const body = await readJson(req);
     const { name, purpose, destination, publicKey } = body;
     const requester = body.requester ?? 'agent';
@@ -188,8 +196,7 @@ export function createRelay(opts = {}) {
     const ttl = body.ttlSeconds === undefined ? defaultTtl : Number(body.ttlSeconds);
     if (!Number.isInteger(ttl) || ttl < 30 || ttl > maxTtl) throw new HttpError(400, 'invalid_ttl');
     sweep();
-    const open = [...requests.values()].filter((r) => r.status === 'pending' || r.status === 'approved').length;
-    if (open >= maxPending) throw new HttpError(429, 'too_many_pending');
+    if (openCount() >= maxPending) throw new HttpError(429, 'too_many_pending');
 
     const id = newId();
     const redeemToken = randomBytes(32).toString('base64url');
@@ -197,6 +204,7 @@ export function createRelay(opts = {}) {
     const t = now();
     const r = {
       id,
+      kind: 'request',
       name,
       purpose: purpose.trim(),
       destination: destination.trim(),
@@ -222,7 +230,7 @@ export function createRelay(opts = {}) {
   }
 
   function redeem(req, id) {
-    const r = get(id);
+    const r = get(id, 'request');
     requireRedeemToken(req, r);
     if (r.status !== 'approved') throw new HttpError(r.status === 'pending' ? 409 : 410, r.status);
     const sealed = r.sealed;
@@ -233,7 +241,7 @@ export function createRelay(opts = {}) {
 
   async function approve(req, id) {
     requireSameOriginJson(req);
-    const r = get(id);
+    const r = get(id, 'request');
     requireApprovalToken(req, r);
     const body = await readJson(req);
     if (r.status !== 'pending') throw new HttpError(409, r.status);
@@ -249,7 +257,7 @@ export function createRelay(opts = {}) {
 
   async function decline(req, id) {
     requireSameOriginJson(req);
-    const r = get(id);
+    const r = get(id, 'request');
     requireApprovalToken(req, r);
     if (r.status !== 'pending') throw new HttpError(409, r.status);
     finish(r, 'declined');
@@ -264,6 +272,7 @@ export function createRelay(opts = {}) {
       .sort((a, b) => b.createdAt - a.createdAt)
       .map((r) => ({
         id: r.id,
+        kind: r.kind,
         name: r.name,
         purpose: r.purpose,
         destination: r.destination,
@@ -282,6 +291,68 @@ export function createRelay(opts = {}) {
     finish(r, 'revoked');
     audit('revoked', r);
     return [200, { id, status: r.status }];
+  }
+
+  // ---- deliveries: agent -> human. The daemon seals with a random key that only exists in the link's
+  // fragment; the relay stores ciphertext and hands it out once ("burn after view").
+
+  async function createDelivery(req) {
+    requireCreateToken(req);
+    const body = await readJson(req);
+    const { name, purpose, sealed: s } = body;
+    const requester = body.requester ?? 'agent';
+    if (!NAME_RE.test(name || '')) throw new HttpError(400, 'invalid_name');
+    if (!validString(purpose, 500)) throw new HttpError(400, 'invalid_purpose');
+    if (!validString(requester, 100)) throw new HttpError(400, 'invalid_requester');
+    if (!s || s.v !== 1 || !validB64u(s.n, 32) || !validB64u(s.iv, 16) || !validB64u(s.ct, MAX_CT_CHARS)) throw new HttpError(400, 'invalid_sealed');
+    const ttl = body.ttlSeconds === undefined ? defaultTtl : Number(body.ttlSeconds);
+    if (!Number.isInteger(ttl) || ttl < 30 || ttl > maxTtl) throw new HttpError(400, 'invalid_ttl');
+    sweep();
+    if (openCount() >= maxPending) throw new HttpError(429, 'too_many_pending');
+    const id = newId();
+    const statusToken = randomBytes(32).toString('base64url');
+    const t = now();
+    const r = {
+      id,
+      kind: 'delivery',
+      name,
+      purpose: purpose.trim(),
+      destination: 'human (view link)',
+      requester: requester.trim(),
+      redeemTokenHash: hashToken(statusToken),
+      status: 'pending',
+      createdAt: t,
+      expiresAt: t + ttl * 1000,
+      purgeAt: 0,
+      sealed: { v: 1, n: s.n, iv: s.iv, ct: s.ct },
+    };
+    requests.set(id, r);
+    audit('delivery_created', r, { requester: r.requester, ttl });
+    return [201, { id, statusToken, viewUrl: `${publicUrl}/v/${id}`, expiresAt: new Date(r.expiresAt).toISOString() }];
+  }
+
+  function viewMeta(id) {
+    const r = get(id, 'delivery');
+    return [200, {
+      id: r.id,
+      name: r.name,
+      purpose: r.purpose,
+      requester: r.requester,
+      status: r.status,
+      createdAt: new Date(r.createdAt).toISOString(),
+      expiresAt: new Date(r.expiresAt).toISOString(),
+    }];
+  }
+
+  // Needs an explicit click on the page (POST), so link previews that only GET the page do not burn it.
+  function openDelivery(req, id) {
+    requireSameOriginJson(req);
+    const r = get(id, 'delivery');
+    if (r.status !== 'pending') throw new HttpError(410, r.status);
+    const sealed = r.sealed;
+    finish(r, 'viewed');
+    audit('viewed', r);
+    return [200, { id, name: r.name, sealed }];
   }
 
   async function serveFile(res, file, type) {
@@ -304,11 +375,15 @@ export function createRelay(opts = {}) {
     }
 
     if (p === '/api/daemon/requests' && m === 'POST') return createRequest(req);
+    if (p === '/api/daemon/deliveries' && m === 'POST') return createDelivery(req);
+    if (m === 'GET' && /^\/v\/[A-Za-z0-9_-]{22}$/.test(p)) return serveFile(res, 'view.html', 'text/html; charset=utf-8');
+    if ((match = /^\/api\/view\/([^/]+)$/.exec(p)) && m === 'GET') return viewMeta(match[1]);
+    if ((match = /^\/api\/view\/([^/]+)\/open$/.exec(p)) && m === 'POST') return openDelivery(req, match[1]);
     if ((match = /^\/api\/daemon\/requests\/([^/]+)$/.exec(p)) && m === 'GET') return daemonStatus(req, match[1]);
     if ((match = /^\/api\/daemon\/requests\/([^/]+)\/redeem$/.exec(p)) && m === 'POST') return redeem(req, match[1]);
 
     if ((match = /^\/api\/approval\/([^/]+)$/.exec(p)) && m === 'GET') {
-      const r = get(match[1]);
+      const r = get(match[1], 'request');
       requireApprovalToken(req, r);
       return [200, publicView(r)];
     }

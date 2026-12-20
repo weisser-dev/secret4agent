@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>secret4agent: secret for you</title>
+<link rel="stylesheet" href="/static/style.css">
+<script type="module" src="/static/view.js"></script>
+</head>
+<body>
+<main class="card" aria-live="polite">
+  <h1 data-i18n="viewTitle">A secret for you</h1>
+  <p id="state" class="muted" data-i18n="loading">Loading…</p>
+  <section id="meta" hidden>
+    <dl class="meta">
+      <dt data-i18n="name">Secret</dt><dd><code id="f-name"></code></dd>
+      <dt data-i18n="purpose">Purpose</dt><dd id="f-purpose"></dd>
+      <dt data-i18n="requester">Requested by</dt><dd id="f-requester"></dd>
+      <dt data-i18n="expires">Expires</dt><dd id="f-expires"></dd>
+    </dl>
+    <p class="hint" data-i18n="viewHint">This link works once. Revealing deletes the encrypted copy on the server; the key is only in this link.</p>
+    <div class="actions"><button id="reveal" type="button" data-i18n="reveal">Reveal once</button></div>
+  </section>
+  <section id="secret" hidden>
+    <label for="value" data-i18n="valueLabel">Secret value</label>
+    <input id="value" type="password" readonly autocomplete="off" spellcheck="false">
+    <div class="actions">
+      <button id="toggle" type="button" class="secondary" data-i18n="show">Show</button>
+      <button id="copy" type="button" data-i18n="copy">Copy</button>
+    </div>
+    <p class="hint" data-i18n="viewAfter">Store it in your password manager now. This page cannot show it again.</p>
+  </section>
+  <p id="error" class="error" role="alert" hidden></p>
+</main>
+</body>
+</html>

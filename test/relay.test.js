@@ -153,7 +153,7 @@ test('approval needs the exact link token; dashboard shows metadata only and can
 
     const list = await (await fetch(`${relay.url}/api/dashboard/requests`)).json();
     assert.equal(list.requests.length, 1);
-    assert.deepEqual(Object.keys(list.requests[0]).sort(), ['createdAt', 'destination', 'expiresAt', 'id', 'name', 'purpose', 'requester', 'status']);
+    assert.deepEqual(Object.keys(list.requests[0]).sort(), ['createdAt', 'destination', 'expiresAt', 'id', 'kind', 'name', 'purpose', 'requester', 'status']);
     const raw = JSON.stringify(list);
     assert.ok(!raw.includes(publicKey) && !raw.includes(data.redeemToken) && !raw.includes(parseApproveUrl(data.approveUrl).token));
 
