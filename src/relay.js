@@ -115,8 +115,8 @@ export function createRelay(opts = {}) {
     return m ? m[1] : '';
   }
 
-  // The approval token travels in the link's fragment (never in server or proxy logs) and is sent by the page
-  // as a header. Without it nobody can read the request's public key or submit a value, so a dashboard or a
+  // The approval token travels in the link's query (?t=, so it survives a login redirect in front of the relay;
+  // the relay never logs URLs, keep proxy logs without query strings) and the page sends it as a header. Without it nobody can read the request's public key or submit a value, so a dashboard or a
   // guessed id is not enough to approve.
   function requireApprovalToken(req, r) {
     const presented = hashToken(req.headers['x-approval-token'] || '');
@@ -220,7 +220,7 @@ export function createRelay(opts = {}) {
     };
     requests.set(id, r);
     audit('created', r, { requester: r.requester, ttl });
-    return [201, { id, redeemToken, approveUrl: `${publicUrl}/r/${id}#${approvalToken}`, expiresAt: new Date(r.expiresAt).toISOString() }];
+    return [201, { id, redeemToken, approveUrl: `${publicUrl}/r/${id}?t=${approvalToken}`, expiresAt: new Date(r.expiresAt).toISOString() }];
   }
 
   function daemonStatus(req, id) {
