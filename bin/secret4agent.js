@@ -4,7 +4,8 @@
 
 import { parseArgs } from 'node:util';
 import { createRelay } from '../src/relay.js';
-import { createRequest, loadStates, waitAll, checkOnce, defaultStateDir, DaemonError } from '../src/daemon.js';
+import { createRequest, loadStates, waitAll, checkOnce, defaultStateDir, createTokenFromEnv, DaemonError } from '../src/daemon.js';
+import { runMcpServer } from '../src/mcp.js';
 import { VERSION } from '../src/version.js';
 
 const HELP = `secret4agent ${VERSION}
@@ -26,9 +27,14 @@ Usage:
   secret4agent list
       Lists pending requests of this daemon (metadata only).
 
+  secret4agent mcp
+      MCP server over stdio (tools request_secret, secret_status). Uses the daemon settings below;
+      request_secret starts a detached waiter that redeems once the human approved.
+
 Common options / env:
   --relay URL        S4A_RELAY         relay base URL used by the daemon
                      S4A_CREATE_TOKEN  bearer token for creating requests (if the relay requires one)
+                     S4A_CREATE_TOKEN_FILE  file holding that token (instead of the variable)
                      S4A_STATE_DIR     private key/state directory (default ~/.secret4agent, 0700)
                      S4A_ALLOWED_DIRS  colon-separated directories the daemon may write to (default: cwd)
                      S4A_HOST_LABEL    host name shown with the destination on the approval page
@@ -85,7 +91,7 @@ async function main() {
   if (cmd === 'request') {
     const req = await createRequest({
       relay,
-      createToken: process.env.S4A_CREATE_TOKEN,
+      createToken: await createTokenFromEnv(),
       name: values.name,
       purpose: values.purpose,
       dest: values.dest,
@@ -130,6 +136,11 @@ async function main() {
         process.exitCode = 1;
       }
     }
+    return;
+  }
+
+  if (cmd === 'mcp') {
+    await runMcpServer();
     return;
   }
 
