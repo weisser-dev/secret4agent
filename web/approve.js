@@ -1,5 +1,6 @@
 import { seal, fingerprint } from './seal.js';
 import { t, applyStrings } from './i18n.js';
+import { setMasked } from './mask.js';
 
 const $ = (id) => document.getElementById(id);
 const id = location.pathname.split('/').pop();
@@ -54,6 +55,7 @@ async function load() {
   $('f-expires').textContent = `${expires.toLocaleString()} (${t('inMinutes', { m: mins })})`;
   $('f-fingerprint').textContent = await fingerprint(req.publicKey);
   showState(t('pending'));
+  setMasked($('value'), true); // before the field becomes visible
   $('request').hidden = false;
 
   const form = $('form');

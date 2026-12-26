@@ -2,6 +2,7 @@
 // this browser; the server only had ciphertext and deletes it on reveal.
 import { openFromLink } from './seal.js';
 import { t, applyStrings } from './i18n.js';
+import { setMasked } from './mask.js';
 
 const $ = (id) => document.getElementById(id);
 const id = location.pathname.split('/').pop();
@@ -39,6 +40,7 @@ async function load() {
       if (!r.ok) throw new Error(r.status === 410 ? t('view_viewed') : `HTTP ${r.status}`);
       const { sealed, name } = await r.json();
       $('value').value = await openFromLink(sealed, key, { id: sealed.n, name });
+      setMasked($('value'), true);
       $('meta').hidden = true;
       $('secret').hidden = false;
       state(t('viewShown'));
@@ -47,10 +49,11 @@ async function load() {
       $('error').hidden = false;
     }
   });
+  let shown = false;
   $('toggle').addEventListener('click', () => {
-    const shown = $('value').type === 'text';
-    $('value').type = shown ? 'password' : 'text';
-    $('toggle').textContent = t(shown ? 'show' : 'hide');
+    shown = !shown;
+    setMasked($('value'), !shown);
+    $('toggle').textContent = t(shown ? 'hide' : 'show');
   });
   $('copy').addEventListener('click', async () => {
     await navigator.clipboard.writeText($('value').value);
