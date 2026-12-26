@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-26
+
+### Fixed
+
+- Password managers (1Password, Google, Bitwarden, LastPass) no longer offer saved logins or password
+  suggestions on the secret field. It is a text field masked with CSS; browsers without CSS masking keep
+  the password field.
+
 ## [0.3.0] - 2026-12-20
 
 ### Added
@@ -60,7 +68,8 @@ All notable changes to this project are documented here. The format follows
   receipts without value, length or hash.
 - Dockerfile (Node 22 Alpine, no npm at runtime), example compose file, tests.
 
-[Unreleased]: https://github.com/weisser-dev/secret4agent/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/weisser-dev/secret4agent/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/weisser-dev/secret4agent/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/weisser-dev/secret4agent/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/weisser-dev/secret4agent/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/weisser-dev/secret4agent/releases/tag/v0.1.0

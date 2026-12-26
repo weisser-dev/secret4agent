@@ -15,6 +15,7 @@ const STATIC_FILES = {
   'dashboard.js': 'text/javascript; charset=utf-8',
   'view.js': 'text/javascript; charset=utf-8',
   'seal.js': 'text/javascript; charset=utf-8',
+  'mask.js': 'text/javascript; charset=utf-8',
   'i18n.js': 'text/javascript; charset=utf-8',
   'style.css': 'text/css; charset=utf-8',
 };

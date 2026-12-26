@@ -11,7 +11,7 @@ writes it to its destination — an `.env` file, a vault, or a service config.
 The secret value never enters the LLM context, the chat history, or any log.
 The agent only ever learns the secret's name and that it was delivered.
 
-> Status: MVP (0.3.0). Both directions work end to end: human to agent
+> Status: MVP (0.3.1). Both directions work end to end: human to agent
 > (`request_secret`) and agent to human (`deliver_secret`), with relay,
 > approval/view pages, dashboard, CLI daemon and MCP server.
 > Node.js >= 20, no npm dependencies.
@@ -290,7 +290,7 @@ docker run --rm --network <relay-net> \
   -e S4A_RELAY=http://secret4agent:8080 -e S4A_CREATE_TOKEN=... \
   -e S4A_ALLOWED_DIRS=/srv/app -e S4A_STATE_DIR=/state \
   -v /srv/app:/srv/app -v /root/.secret4agent:/state \
-  --user 0 secret4agent:0.3.0 request --name NAME --purpose "..." --dest /srv/app/app.env --wait
+  --user 0 secret4agent:0.3.1 request --name NAME --purpose "..." --dest /srv/app/app.env --wait
 ```
 
 ## Development

@@ -3,7 +3,7 @@
 services:
   secret4agent:
     build: .
-    image: secret4agent:0.3.0
+    image: secret4agent:0.3.1
     init: true
     restart: unless-stopped
     environment:
